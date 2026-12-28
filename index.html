@@ -752,6 +752,15 @@ tbody tr:hover { background: var(--bg); }
 <div class="modal-overlay" id="alta-modal">
   <div class="modal" style="width: 500px;">
     <h2 id="alta-modal-title">🔌 Alta de Instalación</h2>
+    <div id="alta-tipo" role="tablist" style="display:flex;gap:8px;margin-bottom:16px;">
+      <button type="button" class="btn" role="tab" id="alta-tab-domotekan" style="flex:1;justify-content:center" onclick="elegirTipoAlta('domotekan')">Con Domotekan</button>
+      <button type="button" class="btn" role="tab" id="alta-tab-nabucasa" style="flex:1;justify-content:center" onclick="elegirTipoAlta('nabucasa')">Con Nabu Casa</button>
+    </div>
+    <div class="field" id="alta-nabu-wrap" style="display:none;">
+      <label for="alta-nabu">Enlace de Nabu Casa</label>
+      <input type="text" id="alta-nabu" placeholder="https://….ui.nabu.casa" autocomplete="off" style="font-family:'DM Mono',monospace;font-size:12px;">
+      <span style="font-size:11px;color:var(--text-3);margin-top:4px;display:block;">Solo se guarda la ficha: no se crea VPN, dirección ni certificado.</span>
+    </div>
     <div class="field" id="alta-hwid-wrap">
       <label>Código de dispositivo</label>
       <input type="text" id="alta-hwid" placeholder="HW17223752 (del QR o etiqueta)" style="font-family:'DM Mono',monospace;letter-spacing:0.05em;" autocomplete="off" autocapitalize="characters">
@@ -990,7 +999,36 @@ function showPage(page) {
 }
 
 // ALTA DE INSTALACIONES
+const NABU_URL = /^https:\/\/[a-z0-9]{10,64}\.ui\.nabu\.casa$/;
+const HWID_AYUDA = 'HW17223752 (del QR o etiqueta)';
+let tipoAlta = 'domotekan';
+
+function normalizarNabu(v) {
+  return (v || '').trim().toLowerCase().replace(/\/+$/, '');
+}
+
+// Casas con acceso por Nabu Casa: sin VPN ni dirección de Domotekan
+function esNabu(r) {
+  return NABU_URL.test(normalizarNabu(r.client_url));
+}
+
+function elegirTipoAlta(tipo) {
+  tipoAlta = tipo;
+  const nabu = tipo === 'nabucasa';
+  for (const t of ['domotekan', 'nabucasa']) {
+    const b = document.getElementById('alta-tab-' + t);
+    b.classList.toggle('btn-green', t === tipo);
+    b.setAttribute('aria-selected', String(t === tipo));
+  }
+  document.getElementById('alta-nabu-wrap').style.display = nabu ? 'block' : 'none';
+  document.getElementById('alta-hwid').placeholder = nabu ? 'Opcional: si lo dejas vacío, se crea solo' : HWID_AYUDA;
+  document.getElementById('alta-btn').textContent = nabu ? 'Guardar ficha →' : 'Activar instalación →';
+  document.getElementById('alta-msg').textContent = '';
+}
+
 function openAltaModal() {
+  document.getElementById('alta-tipo').style.display = 'flex';
+  document.getElementById('alta-nabu').value = '';
   document.getElementById('alta-hwid').value = '';
   document.getElementById('alta-cliente').value = '';
   document.getElementById('alta-alias').value = '';
@@ -1003,7 +1041,7 @@ function openAltaModal() {
   const btn = document.getElementById('alta-btn');
   btn.onclick = guardarInstalacion;
   btn.disabled = false;
-  btn.textContent = 'Activar instalación →';
+  elegirTipoAlta('domotekan');
 
   document.getElementById('alta-modal').classList.add('open');
   setTimeout(() => document.getElementById('alta-hwid').focus(), 100);
@@ -1026,10 +1064,11 @@ function closeAltaModal() {
   if (hatokenWrap) hatokenWrap.style.display = 'none';
   const hatokenEl = document.getElementById('alta-hatoken');
   if (hatokenEl) { hatokenEl.value = ''; hatokenEl.placeholder = 'eyJ…'; }
+  document.getElementById('alta-nabu').value = '';
   const btn = document.getElementById('alta-btn');
   btn.onclick = guardarInstalacion;
-  btn.textContent = 'Activar instalación →';
   btn.disabled = false;
+  elegirTipoAlta('domotekan');
   document.getElementById('alta-msg').textContent = '';
   document.getElementById('alta-cliente').value = '';
   document.getElementById('alta-alias').value = '';
@@ -1059,7 +1098,14 @@ async function guardarInstalacion() {
     hw_id = hwIdRaw.slice(0,2) + '-' + hwIdRaw.slice(2,6) + '-' + hwIdRaw.slice(6);
   }
 
-  if (!hw_id) {
+  const nabu    = tipoAlta === 'nabucasa';
+  const nabuUrl = normalizarNabu(document.getElementById('alta-nabu').value);
+  if (nabu && !NABU_URL.test(nabuUrl)) {
+    msgEl.style.color = 'var(--red)';
+    msgEl.textContent = '❌ Pega el enlace completo de Nabu Casa: https://….ui.nabu.casa';
+    return;
+  }
+  if (!hw_id && !nabu) {
     msgEl.style.color = 'var(--red)';
     msgEl.textContent = '❌ El código de dispositivo es obligatorio.';
     return;
@@ -1072,7 +1118,7 @@ async function guardarInstalacion() {
 
   btn.disabled = true;
   msgEl.style.color = 'var(--amber)';
-  msgEl.textContent = '⏳ Creando VPN y DNS… esto tarda unos segundos.';
+  msgEl.textContent = nabu ? '⏳ Guardando la ficha…' : '⏳ Creando VPN y DNS… esto tarda unos segundos.';
 
   try {
     const { data: { session } } = await sb.auth.getSession();
@@ -1088,6 +1134,7 @@ async function guardarInstalacion() {
         comunidad:    com,
         pais,
         assigned_by:  currentProfile?.email || '',
+        ...(nabu && { acceso: 'nabucasa', client_url: nabuUrl }),
         auth_token:   session?.access_token
       })
     });
@@ -1099,7 +1146,7 @@ async function guardarInstalacion() {
     }
 
     msgEl.style.color = 'var(--ok)';
-    msgEl.textContent = '✅ Instalación activada — ' + data.client_url;
+    msgEl.textContent = nabu ? '✅ Ficha guardada — código ' + data.hw_id : '✅ Instalación activada — ' + data.client_url;
     showToast('✅ ' + cliente + ' dado de alta');
 
     // Capturar WAN IP del instalador (que está en casa del cliente) para restringir el registro,
@@ -1108,10 +1155,10 @@ async function guardarInstalacion() {
       const ipRes = await fetch('/api/my-ip').catch(() => null);
       const { ip: wanIp } = await ipRes?.json().catch(() => ({})) || {};
       const patch = {};
-      if (wanIp && wanIp !== 'unknown') patch.wan_ip = wanIp;
+      if (!nabu && wanIp && wanIp !== 'unknown') patch.wan_ip = wanIp;
       if (currentProfile?.empresa_id) patch.empresa_id = currentProfile.empresa_id;
       if (Object.keys(patch).length) {
-        await sb.from('hardware_devices').update(patch).eq('hw_id', hw_id);
+        await sb.from('hardware_devices').update(patch).eq('hw_id', data.hw_id || hw_id);
       }
     } catch (_) {}
 
@@ -1137,6 +1184,8 @@ async function openEditModal(id) {
     if (s) {
         // Título e indicador de modo edición
         document.getElementById('alta-modal-title').textContent = '✏️ Editar Instalación';
+        elegirTipoAlta('domotekan');
+        document.getElementById('alta-tipo').style.display = 'none';
 
         // HW ID: mostrar pero no editable
         const hwIdEl = document.getElementById('alta-hwid');
@@ -1288,7 +1337,13 @@ function filterServers() {
   });
 }
 
+const PASOS_NABU = [
+  { label: 'Ficha creada', done: true },
+  { label: 'Enlace de Nabu Casa guardado', done: true },
+];
+
 function clProgress(s) {
+  if (esNabu(s)) return { done: PASOS_NABU.length, tot: PASOS_NABU.length };
   const isActive = s.status === 'active';
   const hasWg = !!(s.wg_ip);
   const hasUrl = !!s.client_url;
@@ -1312,8 +1367,9 @@ function clProgress(s) {
 function serverRow(s) {
   const online = isOnline(s.ultimo_heartbeat);
   const provisionado = s.status === 'active';
-  const estado = !provisionado ? 'warn' : (online ? 'online' : 'offline');
-  const estadoLabel = !provisionado ? 'Sin asignar' : (online ? 'Online' : 'Offline');
+  const nabu = provisionado && esNabu(s);
+  const estado = !provisionado ? 'warn' : nabu ? 'online' : (online ? 'online' : 'offline');
+  const estadoLabel = !provisionado ? 'Sin asignar' : nabu ? 'Nabu Casa' : (online ? 'Online' : 'Offline');
 
   const p = clProgress(s);
   const pct = Math.round(p.done / p.tot * 100);
@@ -1480,8 +1536,8 @@ async function loadCharts() {
 async function loadDashboard() {
   const servers = await getServersWithStats();
   const active = servers.filter(s => s.status === 'active');
-  const online = active.filter(s => isOnline(s.ultimo_heartbeat)).length;
-  const offline = active.length - online;
+  const online = active.filter(s => !esNabu(s) && isOnline(s.ultimo_heartbeat)).length;
+  const offline = active.filter(s => !esNabu(s) && !isOnline(s.ultimo_heartbeat)).length; // Nabu Casa no envía latido
   const pending = servers.filter(s => s.status !== 'active').length;
 
   document.getElementById('m-total').textContent = active.length;
@@ -1538,8 +1594,9 @@ async function loadHardware() {
     const lastSeen = hb?.recibido_en || r.last_seen;
     const isActive = r.status === 'active';
     const isOnlineNow = isActive && isOnline(lastSeen);
-    const badgeClass = !isActive ? 'warn' : (isOnlineNow ? 'online' : 'offline');
-    const badgeLabel = !isActive ? 'Sin asignar' : (isOnlineNow ? 'Online' : 'Offline');
+    const nabu = isActive && esNabu(r);
+    const badgeClass = !isActive ? 'warn' : nabu ? 'online' : (isOnlineNow ? 'online' : 'offline');
+    const badgeLabel = !isActive ? 'Sin asignar' : nabu ? 'Nabu Casa' : (isOnlineNow ? 'Online' : 'Offline');
     const stats = hb ? `CPU ${Math.round(hb.cpu||0)}% · RAM ${Math.round(hb.ram||0)}% · ${Math.round(hb.temperatura||0)}°C` : '';
     const empresaCell = isSuperadminHw
       ? `<select onclick="event.stopPropagation()" onchange="asignarEmpresaHardware(this,'${r.id}')"
@@ -1587,14 +1644,15 @@ async function openDetailPanel(id) {
   const isSuperadmin = currentProfile?.rol === 'superadmin';
   const isActive = r.status === 'active';
   const online = isActive && isOnline(lastSeen);
-  const badgeClass = !isActive ? 'warn' : (online ? 'online' : 'offline');
-  const badgeLabel = !isActive ? 'Sin asignar' : (online ? 'Online' : 'Offline');
+  const nabu = isActive && esNabu(r);
+  const badgeClass = !isActive ? 'warn' : nabu ? 'online' : (online ? 'online' : 'offline');
+  const badgeLabel = !isActive ? 'Sin asignar' : nabu ? 'Nabu Casa' : (online ? 'Online' : 'Offline');
   const nombre = r.client_name || r.alias || r.hw_id || '—';
   const safeName = nombre.replace(/'/g, "\\'");
 
   const rCl = clProgress({ status: r.status, wg_ip: r.wg_client_ip, client_url: r.client_url });
   const rPct = Math.round(rCl.done / rCl.tot * 100);
-  const CL_ITEMS_REAL = [
+  const CL_ITEMS_REAL = nabu ? PASOS_NABU : [
     { label: 'Instalación creada', done: true },
     { label: 'WireGuard generado', done: !!(r.wg_client_ip) || isActive },
     { label: 'Nginx Proxy generado', done: !!(r.client_url) || isActive },
@@ -1629,6 +1687,7 @@ async function openDetailPanel(id) {
       <div class="detail-section-title">Datos técnicos</div>
       ${r.hw_id ? `<div class="detail-row"><span class="detail-label">HW ID</span><span class="detail-value" style="font-family:'DM Mono',monospace">${r.hw_id}</span></div>` : ''}
       ${r.client_url ? `<div class="detail-row"><span class="detail-label">URL panel</span><span class="detail-value" style="font-family:'DM Mono',monospace;font-size:11px"><a href="${r.client_url}" target="_blank" style="color:var(--blue)">${r.client_url}</a></span></div>` : ''}
+      ${nabu ? `<div class="detail-row"><span class="detail-label">Acceso</span><span class="detail-value">Por Nabu Casa</span></div>` : ''}
       ${r.wg_client_ip ? `<div class="detail-row"><span class="detail-label">IP WireGuard</span><span class="detail-value" style="font-family:'DM Mono',monospace">${r.wg_client_ip}</span></div>` : ''}
       <div class="detail-row"><span class="detail-label">Último contacto</span><span class="detail-value">${lastSeen ? timeAgo(lastSeen) : '—'}</span></div>
       ${hb ? `
@@ -1717,8 +1776,9 @@ async function openServerDetail(id) {
   const isSuperadmin = currentProfile?.rol === 'superadmin';
   const isActive = r.status === 'active';
   const online = isActive && isOnline(lastSeen);
-  const badgeClass = !isActive ? 'warn' : (online ? 'online' : 'offline');
-  const badgeLabel = !isActive ? 'Sin asignar' : (online ? 'Online' : 'Offline');
+  const nabu = isActive && esNabu(r);
+  const badgeClass = !isActive ? 'warn' : nabu ? 'online' : (online ? 'online' : 'offline');
+  const badgeLabel = !isActive ? 'Sin asignar' : nabu ? 'Nabu Casa' : (online ? 'Online' : 'Offline');
   const nombre = r.alias || r.client_name || r.hw_id || '—';
   const safeName = nombre.replace(/'/g, "\\'");
   const displaySub = (r.client_name && r.alias && r.client_name !== r.alias) ? r.client_name : '';
@@ -1726,7 +1786,7 @@ async function openServerDetail(id) {
   const connectorInstalled = !!(hb); // verdadero cuando ha enviado al menos un heartbeat
   const rCl = clProgress({ status: r.status, wg_ip: r.wg_client_ip, client_url: r.client_url });
   const rPct = Math.round(rCl.done / rCl.tot * 100);
-  const CL_ITEMS = [
+  const CL_ITEMS = nabu ? PASOS_NABU : [
     { label: 'Instalación creada',         done: true },
     { label: 'WireGuard generado',          done: !!(r.wg_client_ip) || isActive },
     { label: 'Nginx Proxy generado',        done: !!(r.client_url) || isActive },
@@ -1777,6 +1837,10 @@ async function openServerDetail(id) {
             <span class="sdv-value" style="font-family:'DM Mono',monospace;font-size:11px">
               <a href="${r.client_url}" target="_blank" style="color:var(--blue);text-decoration:none">${r.client_url}</a>
             </span>
+          </div>` : ''}
+          ${nabu ? `<div class="sdv-row">
+            <span class="sdv-label">Acceso</span>
+            <span class="sdv-value">Por Nabu Casa</span>
           </div>` : ''}
           ${r.wg_client_ip ? `<div class="sdv-row">
             <span class="sdv-label">IP WireGuard</span>
@@ -2031,7 +2095,7 @@ async function loadAlerts() {
   const alerts = [];
 
   servers.forEach(s => {
-    if (!isOnline(s.ultimo_heartbeat)) {
+    if (!esNabu(s) && !isOnline(s.ultimo_heartbeat)) {
       alerts.push({ servidor: s.nombre, tipo: 'offline', detalle: 'Sin conexión (> 30 min)', cuando: s.ultimo_heartbeat });
     } else {
       if ((s.cpu_last||0) > 80) alerts.push({ servidor: s.nombre, tipo: 'warn', detalle: `CPU al ${Math.round(s.cpu_last)}%`, cuando: s.ultimo_heartbeat });

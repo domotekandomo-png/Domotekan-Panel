@@ -14,6 +14,8 @@
 //   Header Name:  X-Admin-Token
 //   Header Value: <mismo valor que N8N_PROVISION_TOKEN>
 
+const { randomBytes } = require('crypto');
+
 const SUPABASE_URL         = process.env.SUPABASE_URL;
 const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_KEY;
 const N8N_TOKEN            = process.env.N8N_PROVISION_TOKEN;
@@ -32,6 +34,8 @@ const ALLOWED_ORIGINS = new Set([
   'http://localhost:5173',
 ]);
 
+const NABU_URL = /^https:\/\/[a-z0-9]{10,64}\.ui\.nabu\.casa$/;
+
 const ALLOWED_ROLES = new Set(['superadmin', 'admin']);
 
 module.exports = async function handler(req, res) {
@@ -46,7 +50,13 @@ module.exports = async function handler(req, res) {
   if (req.method === 'OPTIONS') return res.status(200).end();
   if (req.method !== 'POST')   return res.status(405).json({ error: 'Método no permitido' });
 
-  const { hw_id, client_name, alias, direccion, cp, comunidad, pais, assigned_by, auth_token } = req.body || {};
+  const { client_name, alias, direccion, cp, comunidad, pais, assigned_by, auth_token, acceso, client_url } = req.body || {};
+  let { hw_id } = req.body || {};
+
+  // Casas con Nabu Casa: solo se guarda la ficha, sin VPN, dirección ni certificado
+  const nabu    = acceso === 'nabucasa';
+  const nabuUrl = nabu && typeof client_url === 'string' ? client_url.trim().toLowerCase().replace(/\/+$/, '') : '';
+  if (nabu && !hw_id) hw_id = 'NC-' + randomBytes(4).toString('hex').toUpperCase();
 
   if (!hw_id || !client_name || !auth_token)
     return res.status(400).json({ error: 'Faltan parámetros: hw_id, client_name y auth_token son obligatorios' });
@@ -54,7 +64,12 @@ module.exports = async function handler(req, res) {
   if (typeof hw_id !== 'string' || !/^[A-Za-z0-9-]{4,20}$/.test(hw_id))
     return res.status(400).json({ error: 'Código de equipo no válido: solo letras, números y guiones (4 a 20).' });
 
-  if (!N8N_TOKEN)
+  if (nabu && !NABU_URL.test(nabuUrl))
+    return res.status(400).json({ error: 'El enlace de Nabu Casa no es válido. Ejemplo: https://….ui.nabu.casa' });
+  if (nabu && (typeof client_name !== 'string' || !client_name.trim() || client_name.length > 80))
+    return res.status(400).json({ error: 'Nombre de cliente no válido' });
+
+  if (!nabu && !N8N_TOKEN)
     return res.status(500).json({ error: 'N8N_PROVISION_TOKEN no configurado en el servidor' });
 
   // 1. Verificar sesión Supabase
@@ -97,6 +112,49 @@ module.exports = async function handler(req, res) {
   if (existente?.status === 'active')
     return res.status(409).json({ error: 'Ese equipo ya está dado de alta. Elimínalo antes si quieres volver a crearlo.' });
 
+  const apuntarAlta = () => fetch(`${SUPABASE_URL}/rest/v1/audit_log`, {
+    method:  'POST',
+    headers: { ...SB_HDR, 'Content-Type': 'application/json', Prefer: 'return=minimal' },
+    body: JSON.stringify({
+      user_email: userEmail,
+      action:     'hw_create',
+      resource:   hw_id,
+      detail:     { hw_id },
+      ip:         (req.headers['x-forwarded-for'] || '').split(',')[0].trim() || null,
+    }),
+    signal: AbortSignal.timeout(5000),
+  }).catch(() => null);
+
+  if (nabu) {
+    const texto = v => (typeof v === 'string' ? v.trim().slice(0, 200) : '');
+    const guardado = await fetch(
+      `${SUPABASE_URL}/rest/v1/hardware_devices${existente ? `?hw_id=eq.${encodeURIComponent(hw_id)}` : ''}`,
+      {
+        method:  existente ? 'PATCH' : 'POST',
+        headers: { ...SB_HDR, 'Content-Type': 'application/json', Prefer: 'return=minimal' },
+        body: JSON.stringify({
+          hw_id,
+          status:      'active',
+          client_name: client_name.trim(),
+          alias:       texto(alias),
+          direccion:   texto(direccion),
+          cp:          texto(cp),
+          comunidad:   texto(comunidad),
+          pais:        texto(pais) || 'España',
+          client_url:  nabuUrl,
+          assigned_at: new Date().toISOString(),
+        }),
+        signal: AbortSignal.timeout(10000),
+      }
+    ).catch(() => null);
+    if (!guardado?.ok) {
+      console.error('[hw-provision nabu]', guardado?.status);
+      return res.status(502).json({ error: 'No se pudo guardar la ficha. Inténtalo de nuevo.' });
+    }
+    await apuntarAlta();
+    return res.status(200).json({ ok: true, hw_id, client_url: nabuUrl });
+  }
+
   // 4. Llamar al webhook de n8n — token en header, nunca en el body
   const n8nRes = await fetch(N8N_WEBHOOK_PROVISION, {
     method:  'POST',
@@ -135,18 +193,7 @@ module.exports = async function handler(req, res) {
   }
 
   // Audit log: se espera a que se guarde (si no, Vercel corta y se pierde)
-  await fetch(`${SUPABASE_URL}/rest/v1/audit_log`, {
-    method:  'POST',
-    headers: { ...SB_HDR, 'Content-Type': 'application/json', Prefer: 'return=minimal' },
-    body: JSON.stringify({
-      user_email: userEmail,
-      action:     'hw_create',
-      resource:   hw_id,
-      detail:     { hw_id },
-      ip:         (req.headers['x-forwarded-for'] || '').split(',')[0].trim() || null,
-    }),
-    signal: AbortSignal.timeout(5000),
-  }).catch(() => null);
+  await apuntarAlta();
 
   return res.status(200).json(n8nData);
 };
