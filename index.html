@@ -485,6 +485,10 @@ tbody tr:hover { background: var(--bg); }
         Hardware
         <span id="hw-pending-badge" style="display:none;margin-left:auto;background:#EDE9FE;color:#6D28D9;font-size:10px;padding:1px 6px;border-radius:99px;font-weight:500;">0</span>
       </div>
+      <div class="nav-item invite-only" onclick="showPage('casas')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 11l9-8 9 8v10H3z"/><polyline points="8.5 14 11 16.5 15.5 12"/></svg>
+        Altas y versiones
+      </div>
       <div class="nav-item superadmin-only" onclick="showPage('installers')">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg>
         Instaladores / Empresas
@@ -683,6 +687,28 @@ tbody tr:hover { background: var(--bg); }
           </table>
         </div>
       </div>
+    </div>
+
+    <!-- ALTAS Y VERSIONES -->
+    <div class="page" id="page-casas">
+      <div class="topbar">
+        <h1>Altas y versiones</h1>
+        <div class="topbar-actions">
+          <button class="btn btn-green" id="casas-comprobar" onclick="casasAccion({ action: 'comprobar' }, this)">Comprobar casas</button>
+        </div>
+      </div>
+      <p style="font-size:13px;color:var(--text-2);margin-bottom:16px;">«Comprobar casas» solo mira la versión, la última copia y si responden. No actualiza nada.</p>
+      <div class="table-card">
+        <div class="table-wrap">
+          <table>
+            <thead><tr>
+              <th>Casa</th><th>Alta</th><th>Home Assistant</th><th>Última copia</th><th>Acceso remoto</th><th>Mantenimiento</th>
+            </tr></thead>
+            <tbody id="casas-body"><tr><td colspan="6" class="loading">Cargando...</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="sdv-card" id="casas-ficha" style="display:none;margin-top:16px"></div>
     </div>
 
     <div class="page" id="page-alerts">
@@ -960,6 +986,7 @@ function showPage(page) {
   if (page === 'hardware') loadHardware();
   if (page === 'installers') loadInstallers();
   if (page === 'alerts') loadAlerts();
+  if (page === 'casas') loadCasas();
 }
 
 // ALTA DE INSTALACIONES
@@ -2096,6 +2123,96 @@ async function copyInviteLink(btn) {
   } else {
     showToast('Enlace copiado');
   }
+}
+
+// ALTAS Y VERSIONES — todo pasa por /api/casa-ficha
+const CASA_PASOS = [
+  ['papeles',         'Papeles firmados'],
+  ['acceso',          'Acceso remoto probado'],
+  ['copia',           'Copia de seguridad hecha'],
+  ['restauracion',    'Restauración probada'],
+  ['usuario_cliente', 'Usuario del cliente creado, sin permisos de administrador'],
+  ['soporte_2fa',     'Cuenta de soporte propia, con doble factor'],
+  ['claves_gestor',   'Claves guardadas en el gestor de contraseñas'],
+  ['acta',            'Acta de entrega firmada'],
+];
+const CASA_FASES = { laboratorio: 'Laboratorio', casa_ander: 'Casa de Ander', piloto: 'Piloto', resto: 'Resto' };
+let casasDatos = [];
+let casaAbierta = null;
+
+function esc(v) {
+  return String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+function fechaCorta(v) { return v ? new Date(v).toLocaleDateString('es-ES') : '—'; }
+
+async function casasPedir(cuerpo) {
+  const { data: { session } } = await sb.auth.getSession();
+  const res = await fetch('/api/casa-ficha', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...cuerpo, auth_token: session?.access_token }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Error ' + res.status);
+  casasDatos = data.casas;
+  pintarCasas();
+}
+
+async function loadCasas() {
+  casaAbierta = null;
+  try { await casasPedir({ action: 'listar' }); }
+  catch (e) {
+    document.getElementById('casas-ficha').style.display = 'none';
+    document.getElementById('casas-body').innerHTML = `<tr><td colspan="6" class="empty">${esc(e.message)}</td></tr>`;
+  }
+}
+
+async function casasAccion(cuerpo, el) {
+  const texto = el.textContent;
+  el.disabled = true;
+  if (cuerpo.action === 'comprobar') el.textContent = 'Comprobando…';
+  try { await casasPedir(cuerpo); showToast(cuerpo.action === 'comprobar' ? 'Comprobado' : 'Guardado'); }
+  catch (e) { showToast(e.message); if (casasDatos.length) pintarCasas(); }
+  finally { el.disabled = false; if (cuerpo.action === 'comprobar') el.textContent = texto; }
+}
+
+function abrirCasa(id) { casaAbierta = id; pintarCasas(); document.getElementById('casas-ficha').scrollIntoView({ behavior: 'smooth' }); }
+
+function pintarCasas() {
+  const aviso = (clase, texto) => `<span class="badge ${clase}"><span class="badge-dot"></span>${esc(texto)}</span>`;
+  const hoy = new Date().toLocaleDateString('sv-SE');
+  document.getElementById('casas-body').innerHTML = casasDatos.map(c => {
+    const hechos = CASA_PASOS.filter(([p]) => c.pasos[p]).length;
+    const version = !c.ha_version ? `<span style="color:var(--text-3)">${c.puede_leer_version ? 'Sin comprobar' : 'Falta el token'}</span>`
+      : c.insegura ? aviso('offline', c.ha_version + ' · actualizar ya')
+      : c.ha_ultima && c.ha_ultima !== c.ha_version ? aviso('warn', c.ha_version + ' → ' + c.ha_ultima)
+      : c.ha_ultima ? aviso('online', c.ha_version + ' · al día') : esc(c.ha_version);
+    const acceso = c.acceso_remoto === null ? '—' : c.acceso_remoto ? aviso('online', 'Funciona') : aviso('offline', 'No responde');
+    const mant = !c.mantenimiento_hasta ? '—' : c.mantenimiento_hasta < hoy ? aviso('offline', 'Acabó ' + fechaCorta(c.mantenimiento_hasta)) : fechaCorta(c.mantenimiento_hasta);
+    return `<tr onclick="abrirCasa('${esc(c.id)}')">
+      <td><div class="server-name">${esc(c.nombre)}</div><div class="server-id">${esc(CASA_FASES[c.fase])}</div></td>
+      <td>${hechos}/${CASA_PASOS.length}</td><td>${version}</td><td>${fechaCorta(c.ultima_copia)}</td>
+      <td>${acceso}<div style="font-size:11px;color:var(--text-3)">${c.comprobado_en ? esc(timeAgo(c.comprobado_en)) : ''}</div></td><td>${mant}</td></tr>`;
+  }).join('') || '<tr><td colspan="6" class="empty">No hay casas activas</td></tr>';
+
+  const caja = document.getElementById('casas-ficha');
+  const c = casasDatos.find(x => x.id === casaAbierta);
+  caja.style.display = c ? '' : 'none';
+  if (!c) return;
+  const id = esc(c.id);
+  const solo = currentProfile?.rol === 'superadmin' ? '' : 'disabled';
+  caja.innerHTML = `<div class="sdv-card-title"><span>Ficha de ${esc(c.nombre)}</span></div>
+    ${CASA_PASOS.map(([p, texto]) => `<label class="sdv-row" style="cursor:pointer">
+      <span><input type="checkbox" ${c.pasos[p] ? 'checked' : ''} style="margin-right:10px"
+        onchange="casasAccion({ action: 'marcar', casa_id: '${id}', paso: '${p}', hecho: this.checked }, this)">${texto}</span>
+      <span class="sdv-label">${c.pasos[p] ? fechaCorta(c.pasos[p]) : 'Pendiente'}</span></label>`).join('')}
+    <label class="sdv-row"><span>Mantenimiento hasta</span>
+      <input type="date" value="${esc(c.mantenimiento_hasta || '')}" ${solo}
+        onblur="if (this.value !== this.defaultValue) casasAccion({ action: 'datos', casa_id: '${id}', mantenimiento_hasta: this.value || null }, this)"></label>
+    <label class="sdv-row"><span>Fase de actualización</span>
+      <select ${solo} onchange="casasAccion({ action: 'datos', casa_id: '${id}', fase: this.value }, this)">
+        ${Object.entries(CASA_FASES).map(([k, t]) => `<option value="${k}" ${k === c.fase ? 'selected' : ''}>${t}</option>`).join('')}
+      </select></label>
+    <p style="font-size:12px;color:var(--text-3);margin-top:12px">Aquí nunca se escriben contraseñas: van en el gestor.</p>`;
 }
 
 // TOAST

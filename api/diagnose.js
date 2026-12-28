@@ -41,9 +41,24 @@ module.exports = async function handler(req, res) {
     return res.status(401).json({ error: 'Sesión expirada. Refresca la página.' });
   }
 
+  // ── 1b. Verificar perfil: superadmin o admin, y activo ────────────────────
+  const { email: userEmail } = await authCheck.json().catch(() => ({}));
+  if (!userEmail) return res.status(401).json({ error: 'No se pudo identificar al usuario' });
+
+  const profileRes = await fetch(
+    `${SUPABASE_URL}/rest/v1/usuarios?email=eq.${encodeURIComponent(userEmail)}&select=rol,activo,empresa_id&limit=1`,
+    { headers: { 'apikey': SUPABASE_SERVICE_KEY, 'Authorization': `Bearer ${SUPABASE_SERVICE_KEY}` } }
+  ).catch(() => null);
+  if (!profileRes || !profileRes.ok) return res.status(500).json({ error: 'Error al verificar perfil' });
+
+  const [profile] = await profileRes.json().catch(() => []);
+  if (!profile || !profile.activo || !['superadmin', 'admin'].includes(profile.rol)) {
+    return res.status(403).json({ error: 'No tienes permiso para usar el diagnóstico' });
+  }
+
   // ── 2. Leer ha_token + client_url con service role (nunca al browser) ─────
   const srvRes = await fetch(
-    `${SUPABASE_URL}/rest/v1/hardware_devices?id=eq.${encodeURIComponent(server_id)}&select=id,client_name,client_url,ha_token`,
+    `${SUPABASE_URL}/rest/v1/hardware_devices?id=eq.${encodeURIComponent(server_id)}&select=id,client_name,client_url,ha_token,empresa_id`,
     {
       headers: {
         'apikey':        SUPABASE_SERVICE_KEY,
@@ -62,6 +77,10 @@ module.exports = async function handler(req, res) {
 
   if (!srv) {
     return res.status(404).json({ error: 'Servidor no encontrado' });
+  }
+  // Un admin solo puede diagnosticar instalaciones de su empresa
+  if (profile.rol === 'admin' && (!profile.empresa_id || srv.empresa_id !== profile.empresa_id)) {
+    return res.status(403).json({ error: 'No tienes acceso a esta instalación' });
   }
   if (!srv.ha_token) {
     return res.status(422).json({ error: 'Token de Home Assistant no configurado. Edita la instalación y añade el HA Token.' });
