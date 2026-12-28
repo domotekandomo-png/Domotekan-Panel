@@ -65,7 +65,7 @@ module.exports = async function handler(req, res) {
 
   // 2. Verificar rol superadmin
   const profileRes = await fetch(
-    `${SUPABASE_URL}/rest/v1/usuarios?email=eq.${encodeURIComponent(userEmail)}&select=rol&limit=1`,
+    `${SUPABASE_URL}/rest/v1/usuarios?email=eq.${encodeURIComponent(userEmail)}&select=rol,activo&limit=1`,
     { headers: SB_HDR }
   ).catch(() => null);
 
@@ -73,7 +73,7 @@ module.exports = async function handler(req, res) {
     return res.status(500).json({ error: 'Error al verificar permisos' });
 
   const [profile] = await profileRes.json().catch(() => []);
-  if (!profile || profile.rol !== 'superadmin')
+  if (!profile || !profile.activo || profile.rol !== 'superadmin')
     return res.status(403).json({ error: 'Permiso denegado. Se requiere rol superadmin.' });
 
   // 3. Llamar al webhook de n8n — token en header, nunca en el body
