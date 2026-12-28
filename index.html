@@ -940,7 +940,7 @@ async function initApp(user) {
     await refreshInviteLimit();
   }
 
-  loadDashboard();
+  abrirUltimoSitio();
   loadAlertBadge();
 }
 
@@ -984,11 +984,28 @@ function showAuthScreen(errorMsg) {
 }
 
 // NAVIGATION
+// Se recuerda dónde estabas para volver ahí al recargar la página
+function recordarSitio(page, casa) {
+  try { sessionStorage.setItem('panel-sitio', JSON.stringify({ page, casa: casa || null })); } catch (_) {}
+}
+function olvidarSitio() {
+  try { sessionStorage.removeItem('panel-sitio'); } catch (_) {}
+}
+function abrirUltimoSitio() {
+  let sitio = null;
+  try { sitio = JSON.parse(sessionStorage.getItem('panel-sitio')); } catch (_) {}
+  const menu = [...document.querySelectorAll('.nav-item')].find(n => n.getAttribute('onclick') === `showPage('${sitio?.page}')`);
+  if (!menu || menu.style.display === 'none') { loadDashboard(); return; }
+  showPage(sitio.page);
+  if (sitio.page === 'servers' && typeof sitio.casa === 'string') openServerDetail(sitio.casa);
+}
+
 function showPage(page) {
   document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
   document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
   document.getElementById('page-' + page).classList.add('active');
-  if (event) event.currentTarget.classList.add('active');
+  document.querySelector(`.nav-item[onclick="showPage('${page}')"]`)?.classList.add('active');
+  recordarSitio(page);
 
   if (page === 'dashboard') loadDashboard();
   if (page === 'servers') loadServers();
@@ -1342,26 +1359,32 @@ const PASOS_NABU = [
   { label: 'Enlace de Nabu Casa guardado', done: true },
 ];
 
-function clProgress(s) {
-  if (esNabu(s)) return { done: PASOS_NABU.length, tot: PASOS_NABU.length };
-  const isActive = s.status === 'active';
-  const hasWg = !!(s.wg_ip);
-  const hasUrl = !!s.client_url;
-  const hasHttps = hasUrl && (s.client_url || '').startsWith('https://');
-  const steps = [
-    true,           // instalación creada
-    isActive || hasWg,   // WireGuard generado
-    isActive || hasUrl,  // Nginx Proxy
-    hasHttps,            // HTTPS activo
-    isActive,            // config WG descargada
-    isActive,            // HA conectado
-    isActive,            // conector instalado
-    isActive,            // entidades sincronizadas
-    false,               // usuario cliente creado (no derivable)
-    false,               // soporte remoto activo (no derivable)
+// Solo pasos que el panel puede comprobar. Lo demás se marca a mano en «Altas y versiones»
+function pasosDe(s) {
+  if (esNabu(s)) return PASOS_NABU;
+  return [
+    { label: 'Ficha creada', done: s.status === 'active' },
+    { label: 'VPN creada', done: !!s.wg_ip },
+    { label: 'Dirección web creada', done: !!s.client_url },
+    { label: 'Dirección segura (HTTPS)', done: (s.client_url || '').startsWith('https://') },
+    { label: 'Conector instalado', done: !!s.conector },
   ];
-  const done = steps.filter(Boolean).length;
-  return { done, tot: steps.length };
+}
+
+function clProgress(s) {
+  const pasos = pasosDe(s);
+  return { done: pasos.filter(p => p.done).length, tot: pasos.length };
+}
+
+// Usuario del cliente, soporte, copias y acta se marcan en «Altas y versiones»
+function enlaceFicha(id) {
+  if (!['superadmin', 'admin'].includes(currentProfile?.rol)) return '';
+  return `<button class="btn" style="width:100%;justify-content:center;margin-top:12px" onclick="irAFicha('${id}')">Usuario, soporte, copias y acta →</button>`;
+}
+function irAFicha(id) {
+  closeDetailPanel();
+  showPage('casas');
+  casaAbierta = id; // la ficha se abre al terminar de cargar
 }
 
 function serverRow(s) {
@@ -1442,6 +1465,7 @@ async function getServersWithStats() {
       client_url:       s.client_url || null,
       wg_ip:            s.wg_client_ip || null,
       instalador_nombre: s.assigned_by || 'Admin',
+      conector:         !!hb,
       ultimo_heartbeat: hb?.recibido_en || s.last_seen || null,
       cpu_last:         hb?.cpu  ?? 0,
       ram_last:         hb?.ram  ?? 0,
@@ -1650,20 +1674,10 @@ async function openDetailPanel(id) {
   const nombre = r.client_name || r.alias || r.hw_id || '—';
   const safeName = nombre.replace(/'/g, "\\'");
 
-  const rCl = clProgress({ status: r.status, wg_ip: r.wg_client_ip, client_url: r.client_url });
+  const datosPasos = { status: r.status, wg_ip: r.wg_client_ip, client_url: r.client_url, conector: !!hb };
+  const rCl = clProgress(datosPasos);
   const rPct = Math.round(rCl.done / rCl.tot * 100);
-  const CL_ITEMS_REAL = nabu ? PASOS_NABU : [
-    { label: 'Instalación creada', done: true },
-    { label: 'WireGuard generado', done: !!(r.wg_client_ip) || isActive },
-    { label: 'Nginx Proxy generado', done: !!(r.client_url) || isActive },
-    { label: 'HTTPS activado', done: !!(r.client_url && r.client_url.startsWith('https://')) },
-    { label: 'Config WireGuard descargada', done: isActive },
-    { label: 'HA conectado', done: isActive },
-    { label: 'Conector instalado', done: isActive },
-    { label: 'Entidades sincronizadas', done: isActive },
-    { label: 'Usuario cliente creado', done: false },
-    { label: 'Soporte remoto activo', done: false },
-  ];
+  const CL_ITEMS_REAL = pasosDe(datosPasos);
 
   let html = `
     <button class="detail-close" onclick="closeDetailPanel()">
@@ -1720,6 +1734,7 @@ async function openDetailPanel(id) {
         <span class="cl-label ${it.done ? '' : 'pend'}">${it.label}</span>
         <span class="cl-status ${it.done ? 'done' : 'pend'}">${it.done ? 'Listo' : 'Pendiente'}</span>
       </div>`).join('')}
+      ${enlaceFicha(r.id)}
     </div>`;
 
   if (isActive) {
@@ -1755,21 +1770,35 @@ function closeDetailPanel() {
 }
 
 // FULL-PAGE SERVER DETAIL VIEW
-async function openServerDetail(id) {
+let detalleAbierto = null;
+
+// Refresco automático: no toca la ficha si hay un diagnóstico o una descarga en marcha
+function detalleOcupado() {
+  return !!document.querySelector('#servers-detail-view .diag-result:not(:empty), #servers-detail-view button:disabled');
+}
+
+async function openServerDetail(id, silencioso = false) {
+  detalleAbierto = id;
+  recordarSitio('servers', id);
   const sdv = document.getElementById('servers-detail-view');
   const slv = document.getElementById('servers-list-view');
-  sdv.innerHTML = '<div class="loading" style="padding:60px">Cargando...</div>';
+  if (!silencioso) sdv.innerHTML = '<div class="loading" style="padding:60px">Cargando...</div>';
   slv.style.display = 'none';
   sdv.style.display = 'block';
 
   const { data: r } = await sb.from('hardware_devices').select('*').eq('id', id).single();
-  if (!r) { sdv.innerHTML = '<div class="empty">No se encontró la instalación.</div>'; return; }
+  if (detalleAbierto !== id) return;
+  if (!r) {
+    if (!silencioso) sdv.innerHTML = '<button class="sdv-back" onclick="closeServerDetail()">Servidores</button><div class="empty">No se encontró la instalación.</div>';
+    return;
+  }
 
   const { data: hbData } = await sb.from('heartbeats')
     .select('recibido_en,cpu,ram,disco,temperatura,connector_version')
     .eq('hw_id', r.hw_id || '')
     .order('recibido_en', { ascending: false })
     .limit(1);
+  if (detalleAbierto !== id || (silencioso && detalleOcupado())) return;
   const hb = hbData?.[0] || null;
   const lastSeen = hb?.recibido_en || r.last_seen;
 
@@ -1784,20 +1813,10 @@ async function openServerDetail(id) {
   const displaySub = (r.client_name && r.alias && r.client_name !== r.alias) ? r.client_name : '';
 
   const connectorInstalled = !!(hb); // verdadero cuando ha enviado al menos un heartbeat
-  const rCl = clProgress({ status: r.status, wg_ip: r.wg_client_ip, client_url: r.client_url });
+  const datosPasos = { status: r.status, wg_ip: r.wg_client_ip, client_url: r.client_url, conector: !!hb };
+  const rCl = clProgress(datosPasos);
   const rPct = Math.round(rCl.done / rCl.tot * 100);
-  const CL_ITEMS = nabu ? PASOS_NABU : [
-    { label: 'Instalación creada',         done: true },
-    { label: 'WireGuard generado',          done: !!(r.wg_client_ip) || isActive },
-    { label: 'Nginx Proxy generado',        done: !!(r.client_url) || isActive },
-    { label: 'HTTPS activado',              done: !!(r.client_url && r.client_url.startsWith('https://')) },
-    { label: 'Config WireGuard descargada', done: isActive },
-    { label: 'HA conectado',                done: isActive },
-    { label: 'Conector instalado',          done: connectorInstalled },
-    { label: 'Entidades sincronizadas',     done: isActive },
-    { label: 'Usuario cliente creado',      done: false },
-    { label: 'Soporte remoto activo',       done: false },
-  ];
+  const CL_ITEMS = pasosDe(datosPasos);
 
   function resBar(label, val) {
     const pct = Math.round(val || 0);
@@ -1884,6 +1903,7 @@ async function openServerDetail(id) {
               <span class="cl-label ${it.done?'':'pend'}">${it.label}</span>
               <span class="cl-status ${it.done?'done':'pend'}">${it.done?'Listo':'Pendiente'}</span>
             </div>`).join('')}
+          ${enlaceFicha(r.id)}
         </div>
       </div>
 
@@ -1949,6 +1969,8 @@ async function openServerDetail(id) {
 }
 
 function closeServerDetail() {
+  detalleAbierto = null;
+  recordarSitio('servers');
   document.getElementById('servers-detail-view').style.display = 'none';
   document.getElementById('servers-list-view').style.display = '';
 }
@@ -1997,17 +2019,22 @@ async function downloadConnectorConfig(hw_id, serverId) {
 
 // SERVERS
 let _loadServersInProgress = false;
-async function loadServers() {
+async function loadServers(silencioso = false) {
+  if (!silencioso) {
+    detalleAbierto = null;
+    document.getElementById('servers-list-view').style.display = '';
+    document.getElementById('servers-detail-view').style.display = 'none';
+  }
   if (_loadServersInProgress) return;
   _loadServersInProgress = true;
-  document.getElementById('servers-list-view').style.display = '';
-  document.getElementById('servers-detail-view').style.display = 'none';
   const tbody = document.getElementById('servers-body');
-  tbody.innerHTML = '<tr><td colspan="7" class="loading">Cargando...</td></tr>';
+  if (!silencioso) tbody.innerHTML = '<tr><td colspan="7" class="loading">Cargando...</td></tr>';
   try {
     const servers = await getServersWithStats();
+    if (!servers.length && silencioso) return; // fallo puntual: se deja lo que había
     if (!servers.length) { tbody.innerHTML = '<tr><td colspan="7" class="empty">No hay servidores registrados</td></tr>'; return; }
     tbody.innerHTML = servers.map(s => serverRow(s)).join('');
+    filterServers(); // mantiene lo escrito en el buscador
   } catch (e) {
     console.error('[loadServers] error:', e);
     tbody.innerHTML = '<tr><td colspan="7" class="empty">Error al cargar los datos. <button onclick="loadServers()" style="margin-left:8px;padding:4px 12px;border:1px solid var(--border-strong);border-radius:6px;background:var(--surface);cursor:pointer;font-size:12px">Reintentar</button></td></tr>';
@@ -2292,7 +2319,10 @@ setInterval(() => {
   if (currentUser) {
     const activePage = document.querySelector('.page.active').id;
     if (activePage === 'page-dashboard') loadDashboard();
-    if (activePage === 'page-servers') loadServers();
+    if (activePage === 'page-servers') {
+      if (detalleAbierto) { if (!detalleOcupado()) openServerDetail(detalleAbierto, true); }
+      else loadServers(true);
+    }
     if (activePage === 'page-alerts') loadAlerts();
     loadAlertBadge();
   }
@@ -2310,6 +2340,7 @@ sb.auth.onAuthStateChange(async (event, session) => {
   }
 
   if (event === 'SIGNED_OUT') {
+    olvidarSitio();
     appInitialized = false;
     currentUser = null;
     currentProfile = null;
@@ -2347,7 +2378,7 @@ sb.auth.onAuthStateChange(async (event, session) => {
       document.getElementById('invite-btn-label').textContent = cached.rol === 'admin' ? 'Invitar trabajador' : 'Invitar instalador';
       refreshInviteLimit();
     }
-    loadDashboard();
+    abrirUltimoSitio();
     loadAlertBadge();
 
     // Background: valida que la sesión sigue activa y refresca perfil
