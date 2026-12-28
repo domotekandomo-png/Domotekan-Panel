@@ -134,17 +134,18 @@ module.exports = async function handler(req, res) {
     });
   }
 
-  // Audit log (fire-and-forget)
-  fetch(`${SUPABASE_URL}/rest/v1/audit_log`, {
+  // Audit log: se espera a que se guarde (si no, Vercel corta y se pierde)
+  await fetch(`${SUPABASE_URL}/rest/v1/audit_log`, {
     method:  'POST',
     headers: { ...SB_HDR, 'Content-Type': 'application/json', Prefer: 'return=minimal' },
     body: JSON.stringify({
       user_email: userEmail,
       action:     'hw_create',
       resource:   hw_id,
-      detail:     JSON.stringify({ hw_id, client_name }),
+      detail:     { hw_id },
       ip:         (req.headers['x-forwarded-for'] || '').split(',')[0].trim() || null,
     }),
+    signal: AbortSignal.timeout(5000),
   }).catch(() => null);
 
   return res.status(200).json(n8nData);
