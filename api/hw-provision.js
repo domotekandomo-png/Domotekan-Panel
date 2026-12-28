@@ -51,6 +51,9 @@ module.exports = async function handler(req, res) {
   if (!hw_id || !client_name || !auth_token)
     return res.status(400).json({ error: 'Faltan parámetros: hw_id, client_name y auth_token son obligatorios' });
 
+  if (typeof hw_id !== 'string' || !/^[A-Za-z0-9-]{4,20}$/.test(hw_id))
+    return res.status(400).json({ error: 'Código de equipo no válido: solo letras, números y guiones (4 a 20).' });
+
   if (!N8N_TOKEN)
     return res.status(500).json({ error: 'N8N_PROVISION_TOKEN no configurado en el servidor' });
 
@@ -81,7 +84,20 @@ module.exports = async function handler(req, res) {
   if (!profile.activo)
     return res.status(403).json({ error: 'Usuario inactivo. Contacta con el administrador.' });
 
-  // 3. Llamar al webhook de n8n — token en header, nunca en el body
+  // 3. No pisar una casa que ya está dada de alta
+  const existeRes = await fetch(
+    `${SUPABASE_URL}/rest/v1/hardware_devices?hw_id=eq.${encodeURIComponent(hw_id)}&select=status&limit=1`,
+    { headers: SB_HDR }
+  ).catch(() => null);
+
+  if (!existeRes?.ok)
+    return res.status(500).json({ error: 'No se pudo comprobar si el equipo ya existe' });
+
+  const [existente] = await existeRes.json().catch(() => []);
+  if (existente?.status === 'active')
+    return res.status(409).json({ error: 'Ese equipo ya está dado de alta. Elimínalo antes si quieres volver a crearlo.' });
+
+  // 4. Llamar al webhook de n8n — token en header, nunca en el body
   const n8nRes = await fetch(N8N_WEBHOOK_PROVISION, {
     method:  'POST',
     headers: {
